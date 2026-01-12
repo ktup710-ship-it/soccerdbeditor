@@ -1,0 +1,2434 @@
+"""
+Soccer Character Database Editor v2.0
+A GUI tool to manage your soccer character database
+
+Requirements:
+pip install tkinter pillow
+
+Usage:
+1. Place this script in your project root
+2. Run: python soccer_db_editor.py
+3. It will read from and write to 'SoccerDatabase.rb'
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import re
+import os
+import json
+from math import cos, sin, pi
+from PIL import Image, ImageTk
+from datetime import datetime
+
+class SoccerDBEditor:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Soccer Character Database Editor v2.0")
+        self.root.geometry("1400x900")
+        
+        # Data storage
+        self.characters = {}
+        self.current_character = None
+        self.db_file = r"D:\Pokemon Essentials v21.1\PlayerDB\SoccerDatabase.rb"
+        self.project_root = r"D:\Pokemon Essentials v21.1"
+        self.config_file = os.path.join(os.path.dirname(__file__), "db_editor_config.json")
+        
+        # Undo/Redo system
+        self.undo_stack = []
+        self.redo_stack = []
+        self.max_undo = 50
+        
+        # Unsaved changes tracking
+        self.unsaved_changes = False
+        
+        # Known teams
+        self.known_teams = [
+            "Kobukan Academy",
+            "Old Guard", 
+            "Unova United",
+            "Free Agent"
+        ]
+        
+        # Stat fields with descriptions
+        self.stat_fields = {
+            'shot_power': 'Raw power behind shots',
+            'dribbling': 'Ball control while moving',
+            'composure': 'Performance under pressure',
+            'speed': 'Movement speed',
+            'physical': 'Strength and stamina',
+            'control': 'Technical ball handling',
+            'defense': 'Tackling and interceptions',
+            'stamina': 'Endurance over time'
+        }
+        
+        # Position info
+        self.position_info = {
+            'GK': ('Goalkeeper', '#FFD700'),
+            'DF': ('Defender', '#4169E1'),
+            'MF': ('Midfielder', '#32CD32'),
+            'FW': ('Forward', '#FF4500')
+        }
+        
+        # Preview variables
+        self.sprite_preview = None
+        self.portrait_preview = None
+        self.sprite_direction = tk.StringVar(value="down")
+        self.sprite_frame = tk.IntVar(value=0)
+        self.field_vars = {}
+        
+        # Recent files
+        self.recent_files = []
+        
+        # Load config
+        self.load_config()
+        
+        # Setup UI
+        self.create_menu_bar()
+        self.create_ui()
+        self.create_status_bar()
+        
+        # Keyboard shortcuts
+        self.setup_shortcuts()
+        
+        # Load database
+        self.load_database()
+        
+        # Window close handler
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+        
+        # Auto-save timer (every 5 minutes)
+        self.auto_save_interval = 300000  # 5 minutes in ms
+        self.schedule_auto_save()
+
+    def create_menu_bar(self):
+        """Create application menu bar"""
+        menubar = tk.Menu(self.root)
+        self.root.config(menu=menubar)
+        
+        # File menu
+        file_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="File", menu=file_menu)
+        file_menu.add_command(label="New Database...", command=self.new_database, accelerator="Ctrl+N")
+        file_menu.add_command(label="Open Database...", command=self.open_database, accelerator="Ctrl+O")
+        file_menu.add_separator()
+        file_menu.add_command(label="Save", command=self.save_database, accelerator="Ctrl+S")
+        file_menu.add_command(label="Save As...", command=self.save_database_as)
+        file_menu.add_separator()
+        file_menu.add_command(label="Export to JSON...", command=self.export_to_json)
+        file_menu.add_command(label="Import from JSON...", command=self.import_from_json)
+        file_menu.add_separator()
+        
+        # Recent files submenu
+        self.recent_menu = tk.Menu(file_menu, tearoff=0)
+        file_menu.add_cascade(label="Recent Files", menu=self.recent_menu)
+        self.update_recent_menu()
+        
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self.on_closing, accelerator="Alt+F4")
+        
+        # Edit menu
+        edit_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Edit", menu=edit_menu)
+        edit_menu.add_command(label="Undo", command=self.undo, accelerator="Ctrl+Z")
+        edit_menu.add_command(label="Redo", command=self.redo, accelerator="Ctrl+Y")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Duplicate Character", command=self.duplicate_character, accelerator="Ctrl+D")
+        edit_menu.add_command(label="Delete Character", command=self.delete_character, accelerator="Delete")
+        
+        # Character menu
+        char_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Character", menu=char_menu)
+        char_menu.add_command(label="New Character...", command=self.new_character, accelerator="Ctrl+Shift+N")
+        char_menu.add_separator()
+        char_menu.add_command(label="Randomize Stats", command=self.randomize_stats)
+        char_menu.add_command(label="Balance Stats (Target 60)", command=lambda: self.balance_stats(60))
+        char_menu.add_command(label="Max All Stats", command=self.max_stats)
+        char_menu.add_command(label="Reset Stats to 50", command=self.reset_stats)
+        char_menu.add_separator()
+        char_menu.add_command(label="Copy Stats from...", command=self.copy_stats_from)
+        
+        # Tools menu
+        tools_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Tools", menu=tools_menu)
+        tools_menu.add_command(label="Team Overview", command=self.show_team_overview)
+        tools_menu.add_command(label="Stat Comparison", command=self.show_stat_comparison)
+        tools_menu.add_command(label="Find Missing Assets", command=self.find_missing_assets)
+        tools_menu.add_separator()
+        tools_menu.add_command(label="Batch Edit Team...", command=self.batch_edit_team)
+        tools_menu.add_command(label="Generate Random Team", command=self.generate_random_team)
+        tools_menu.add_separator()
+        tools_menu.add_command(label="Validate Database", command=self.validate_database)
+        
+        # View menu
+        view_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="View", menu=view_menu)
+        self.show_tooltips_var = tk.BooleanVar(value=True)
+        view_menu.add_checkbutton(label="Show Tooltips", variable=self.show_tooltips_var)
+        self.dark_mode_var = tk.BooleanVar(value=False)
+        view_menu.add_checkbutton(label="Dark Mode", variable=self.dark_mode_var, command=self.toggle_dark_mode)
+        view_menu.add_separator()
+        view_menu.add_command(label="Refresh Previews", command=self.refresh_all_previews, accelerator="F5")
+        
+        # Help menu
+        help_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        help_menu.add_command(label="Keyboard Shortcuts", command=self.show_shortcuts_help)
+        help_menu.add_command(label="Stat Guide", command=self.show_stat_guide)
+        help_menu.add_separator()
+        help_menu.add_command(label="About", command=self.show_about)
+
+    def create_status_bar(self):
+        """Create status bar at bottom of window"""
+        self.status_frame = ttk.Frame(self.root)
+        self.status_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        
+        # Left side - status message
+        self.status_label = ttk.Label(self.status_frame, text="Ready", anchor=tk.W)
+        self.status_label.pack(side=tk.LEFT, padx=10)
+        
+        # Right side - character count and file info
+        self.char_count_label = ttk.Label(self.status_frame, text="0 characters", anchor=tk.E)
+        self.char_count_label.pack(side=tk.RIGHT, padx=10)
+        
+        self.file_label = ttk.Label(self.status_frame, text="No file loaded", anchor=tk.E)
+        self.file_label.pack(side=tk.RIGHT, padx=10)
+        
+        # Unsaved indicator
+        self.unsaved_label = ttk.Label(self.status_frame, text="", foreground="red")
+        self.unsaved_label.pack(side=tk.RIGHT, padx=10)
+
+    def setup_shortcuts(self):
+        """Setup keyboard shortcuts"""
+        self.root.bind('<Control-s>', lambda e: self.save_database())
+        self.root.bind('<Control-o>', lambda e: self.open_database())
+        self.root.bind('<Control-n>', lambda e: self.new_database())
+        self.root.bind('<Control-Shift-N>', lambda e: self.new_character())
+        self.root.bind('<Control-d>', lambda e: self.duplicate_character())
+        self.root.bind('<Control-z>', lambda e: self.undo())
+        self.root.bind('<Control-y>', lambda e: self.redo())
+        self.root.bind('<Delete>', lambda e: self.delete_character())
+        self.root.bind('<F5>', lambda e: self.refresh_all_previews())
+        self.root.bind('<Control-f>', lambda e: self.focus_search())
+
+    def create_ui(self):
+        """Create main UI layout"""
+        # Main container
+        main_container = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        main_container.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        # LEFT PANEL - Character List
+        left_frame = ttk.Frame(main_container, width=300)
+        main_container.add(left_frame, weight=1)
+        
+        # Search bar with icon
+        search_frame = ttk.Frame(left_frame)
+        search_frame.pack(fill=tk.X, padx=5, pady=5)
+        ttk.Label(search_frame, text="🔍").pack(side=tk.LEFT)
+        self.search_var = tk.StringVar()
+        self.search_var.trace('w', self.filter_characters)
+        self.search_entry = ttk.Entry(search_frame, textvariable=self.search_var)
+        self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        ttk.Button(search_frame, text="✕", width=3, command=lambda: self.search_var.set("")).pack(side=tk.LEFT)
+        
+        # Team filter dropdown
+        filter_frame = ttk.Frame(left_frame)
+        filter_frame.pack(fill=tk.X, padx=5, pady=2)
+        ttk.Label(filter_frame, text="Team:").pack(side=tk.LEFT)
+        self.team_filter_var = tk.StringVar(value="All Teams")
+        self.team_filter_combo = ttk.Combobox(filter_frame, textvariable=self.team_filter_var, 
+                                               values=["All Teams"] + self.known_teams, 
+                                               state='readonly', width=20)
+        self.team_filter_combo.pack(side=tk.LEFT, padx=5)
+        self.team_filter_combo.bind('<<ComboboxSelected>>', lambda e: self.filter_characters())
+        
+        # Position filter
+        ttk.Label(filter_frame, text="Pos:").pack(side=tk.LEFT, padx=(10, 0))
+        self.pos_filter_var = tk.StringVar(value="All")
+        pos_filter = ttk.Combobox(filter_frame, textvariable=self.pos_filter_var,
+                                  values=["All", "GK", "DF", "MF", "FW"],
+                                  state='readonly', width=5)
+        pos_filter.pack(side=tk.LEFT, padx=5)
+        pos_filter.bind('<<ComboboxSelected>>', lambda e: self.filter_characters())
+        
+        # Character listbox with custom styling
+        list_label_frame = ttk.Frame(left_frame)
+        list_label_frame.pack(fill=tk.X, padx=5)
+        ttk.Label(list_label_frame, text="Characters", font=('Arial', 12, 'bold')).pack(side=tk.LEFT, pady=5)
+        self.list_count_label = ttk.Label(list_label_frame, text="(0)")
+        self.list_count_label.pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # Sort options
+        sort_frame = ttk.Frame(left_frame)
+        sort_frame.pack(fill=tk.X, padx=5)
+        ttk.Label(sort_frame, text="Sort by:").pack(side=tk.LEFT)
+        self.sort_var = tk.StringVar(value="name")
+        for text, value in [("Name", "name"), ("Team", "team"), ("Position", "position"), ("Number", "number")]:
+            ttk.Radiobutton(sort_frame, text=text, variable=self.sort_var, value=value,
+                           command=self.filter_characters).pack(side=tk.LEFT, padx=2)
+        
+        list_frame = ttk.Frame(left_frame)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=5)
+        
+        scrollbar = ttk.Scrollbar(list_frame)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        self.char_listbox = tk.Listbox(list_frame, yscrollcommand=scrollbar.set, font=('Arial', 10),
+                                        selectmode=tk.EXTENDED)  # Allow multiple selection
+        self.char_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.config(command=self.char_listbox.yview)
+        
+        self.char_listbox.bind('<<ListboxSelect>>', self.on_character_select)
+        self.char_listbox.bind('<Double-Button-1>', lambda e: self.focus_first_field())
+        
+        # Quick action buttons
+        quick_btn_frame = ttk.Frame(left_frame)
+        quick_btn_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        ttk.Button(quick_btn_frame, text="➕ New", command=self.new_character, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(quick_btn_frame, text="📋 Copy", command=self.duplicate_character, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(quick_btn_frame, text="🗑️ Delete", command=self.delete_character, width=8).pack(side=tk.LEFT, padx=2)
+        
+        # Save buttons
+        save_frame = ttk.Frame(left_frame)
+        save_frame.pack(fill=tk.X, padx=5, pady=5)
+        ttk.Button(save_frame, text="💾 Save All", command=self.save_database).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        
+        # RIGHT PANEL - Character Editor (with tabs)
+        right_frame = ttk.Frame(main_container)
+        main_container.add(right_frame, weight=3)
+        
+        # Create notebook for tabs
+        self.notebook = ttk.Notebook(right_frame)
+        self.notebook.pack(fill=tk.BOTH, expand=True)
+        
+        # Tab 1: Basic Info & Preview
+        self.basic_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.basic_tab, text="📋 Basic Info")
+        
+        # Tab 2: Stats
+        self.stats_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.stats_tab, text="📊 Stats")
+        
+        # Tab 3: Relationships
+        self.relations_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.relations_tab, text="🤝 Relationships")
+        
+        # Tab 4: Assets
+        self.assets_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.assets_tab, text="🎨 Assets")
+        
+        # Create content for each tab
+        self.create_basic_tab()
+        self.create_stats_tab()
+        self.create_relations_tab()
+        self.create_assets_tab()
+
+    def create_basic_tab(self):
+        """Create Basic Info tab content"""
+        # Scrollable frame
+        canvas = tk.Canvas(self.basic_tab)
+        scrollbar = ttk.Scrollbar(self.basic_tab, orient="vertical", command=canvas.yview)
+        scrollable_frame = ttk.Frame(canvas)
+        
+        scrollable_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        def on_mousewheel(event):
+            canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+        canvas.bind_all("<MouseWheel>", on_mousewheel)
+        
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        row = 0
+        
+        # Character header with quick preview
+        header_frame = ttk.Frame(scrollable_frame)
+        header_frame.grid(row=row, column=0, columnspan=2, pady=10, sticky='ew')
+        
+        # Mini sprite preview in header
+        self.header_sprite_canvas = tk.Canvas(header_frame, width=48, height=48, bg='#333')
+        self.header_sprite_canvas.pack(side=tk.LEFT, padx=10)
+        
+        # Character name display
+        self.header_name_label = ttk.Label(header_frame, text="No character selected", 
+                                           font=('Arial', 16, 'bold'))
+        self.header_name_label.pack(side=tk.LEFT, padx=10)
+        
+        # Position badge
+        self.position_badge = ttk.Label(header_frame, text="", font=('Arial', 12, 'bold'),
+                                        background='gray', foreground='white', padding=(10, 5))
+        self.position_badge.pack(side=tk.LEFT, padx=10)
+        
+        row += 1
+        
+        # ID field (read-only after creation)
+        ttk.Label(scrollable_frame, text="ID:").grid(row=row, column=0, sticky='e', padx=5, pady=3)
+        id_frame = ttk.Frame(scrollable_frame)
+        id_frame.grid(row=row, column=1, sticky='w', padx=5, pady=3)
+        var = tk.StringVar()
+        self.id_entry = ttk.Entry(id_frame, textvariable=var, width=25)
+        self.id_entry.pack(side=tk.LEFT)
+        ttk.Label(id_frame, text="(lowercase, no spaces)", font=('Arial', 8), foreground='gray').pack(side=tk.LEFT, padx=5)
+        self.field_vars['id'] = var
+        row += 1
+        
+        # Name fields in a row
+        name_frame = ttk.LabelFrame(scrollable_frame, text="Name", padding=10)
+        name_frame.grid(row=row, column=0, columnspan=2, sticky='ew', padx=5, pady=5)
+        
+        ttk.Label(name_frame, text="First:").grid(row=0, column=0, sticky='e', padx=5)
+        var = tk.StringVar()
+        var.trace('w', lambda *args: self.update_header_display())
+        ttk.Entry(name_frame, textvariable=var, width=20).grid(row=0, column=1, sticky='w', padx=5)
+        self.field_vars['first_name'] = var
+        
+        ttk.Label(name_frame, text="Last:").grid(row=0, column=2, sticky='e', padx=5)
+        var = tk.StringVar()
+        var.trace('w', lambda *args: self.update_header_display())
+        ttk.Entry(name_frame, textvariable=var, width=20).grid(row=0, column=3, sticky='w', padx=5)
+        self.field_vars['last_name'] = var
+        
+        ttk.Label(name_frame, text="Nickname:").grid(row=1, column=0, sticky='e', padx=5, pady=(5,0))
+        var = tk.StringVar()
+        ttk.Entry(name_frame, textvariable=var, width=20).grid(row=1, column=1, sticky='w', padx=5, pady=(5,0))
+        self.field_vars['nickname'] = var
+        
+        ttk.Label(name_frame, text="Number:").grid(row=1, column=2, sticky='e', padx=5, pady=(5,0))
+        var = tk.StringVar()
+        num_entry = ttk.Entry(name_frame, textvariable=var, width=8)
+        num_entry.grid(row=1, column=3, sticky='w', padx=5, pady=(5,0))
+        self.field_vars['number'] = var
+        
+        row += 1
+        
+        # Team and Position
+        team_frame = ttk.LabelFrame(scrollable_frame, text="Team & Position", padding=10)
+        team_frame.grid(row=row, column=0, columnspan=2, sticky='ew', padx=5, pady=5)
+        
+        ttk.Label(team_frame, text="Team:").grid(row=0, column=0, sticky='e', padx=5)
+        var = tk.StringVar()
+        self.team_combo = ttk.Combobox(team_frame, textvariable=var, values=self.known_teams, width=25)
+        self.team_combo.grid(row=0, column=1, sticky='w', padx=5)
+        self.field_vars['team_affiliation'] = var
+        
+        ttk.Label(team_frame, text="Position:").grid(row=0, column=2, sticky='e', padx=5)
+        var = tk.StringVar()
+        var.trace('w', lambda *args: self.update_position_badge())
+        pos_frame = ttk.Frame(team_frame)
+        pos_frame.grid(row=0, column=3, sticky='w', padx=5)
+        
+        for pos in ['GK', 'DF', 'MF', 'FW']:
+            color = self.position_info[pos][1]
+            rb = ttk.Radiobutton(pos_frame, text=pos, variable=var, value=pos)
+            rb.pack(side=tk.LEFT, padx=5)
+        self.field_vars['position'] = var
+        
+        ttk.Label(team_frame, text="Personality:").grid(row=1, column=0, sticky='e', padx=5, pady=(5,0))
+        var = tk.StringVar()
+        personalities = ['Balanced', 'Aggressive', 'Calm', 'Confident', 'Hot-headed', 
+                        'Leader', 'Team Player', 'Veteran', 'Cocky']
+        ttk.Combobox(team_frame, textvariable=var, values=personalities, width=15).grid(
+            row=1, column=1, sticky='w', padx=5, pady=(5,0))
+        self.field_vars['personality'] = var
+        
+        row += 1
+        
+        # Quick stats overview (read-only summary)
+        stats_preview = ttk.LabelFrame(scrollable_frame, text="Stats Overview", padding=10)
+        stats_preview.grid(row=row, column=0, columnspan=2, sticky='ew', padx=5, pady=5)
+        
+        self.stats_overview_canvas = tk.Canvas(stats_preview, width=400, height=100, bg='white')
+        self.stats_overview_canvas.pack()
+        
+        row += 1
+        
+        # Save button
+        btn_frame = ttk.Frame(scrollable_frame)
+        btn_frame.grid(row=row, column=0, columnspan=2, pady=20)
+        
+        ttk.Button(btn_frame, text="💾 Save Character", command=self.save_character).pack(side=tk.LEFT, padx=10)
+        ttk.Button(btn_frame, text="↩️ Revert", command=lambda: self.load_character_data(self.current_character) if self.current_character else None).pack(side=tk.LEFT, padx=10)
+
+    def create_stats_tab(self):
+        """Create Stats tab content with visual sliders and radar chart"""
+        # Main container with two columns
+        main_frame = ttk.Frame(self.stats_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Left column - Sliders
+        sliders_frame = ttk.LabelFrame(main_frame, text="Base Stats (0-100)", padding=10)
+        sliders_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        
+        # Overall rating display
+        overall_frame = ttk.Frame(sliders_frame)
+        overall_frame.pack(fill=tk.X, pady=(0, 15))
+        
+        ttk.Label(overall_frame, text="Overall Rating:", font=('Arial', 12, 'bold')).pack(side=tk.LEFT)
+        self.overall_rating_label = ttk.Label(overall_frame, text="50", font=('Arial', 24, 'bold'), foreground='#4CAF50')
+        self.overall_rating_label.pack(side=tk.LEFT, padx=20)
+        
+        # Stat presets
+        presets_frame = ttk.Frame(sliders_frame)
+        presets_frame.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(presets_frame, text="Presets:").pack(side=tk.LEFT)
+        ttk.Button(presets_frame, text="Striker", command=lambda: self.apply_preset('striker')).pack(side=tk.LEFT, padx=2)
+        ttk.Button(presets_frame, text="Midfielder", command=lambda: self.apply_preset('midfielder')).pack(side=tk.LEFT, padx=2)
+        ttk.Button(presets_frame, text="Defender", command=lambda: self.apply_preset('defender')).pack(side=tk.LEFT, padx=2)
+        ttk.Button(presets_frame, text="Goalkeeper", command=lambda: self.apply_preset('goalkeeper')).pack(side=tk.LEFT, padx=2)
+        ttk.Button(presets_frame, text="Random", command=self.randomize_stats).pack(side=tk.LEFT, padx=2)
+        
+        # Individual stat sliders
+        for stat, description in self.stat_fields.items():
+            stat_frame = ttk.Frame(sliders_frame)
+            stat_frame.pack(fill=tk.X, pady=3)
+            
+            # Label with tooltip
+            label = ttk.Label(stat_frame, text=f"{stat.replace('_', ' ').title()}:", width=12, anchor='e')
+            label.pack(side=tk.LEFT)
+            if self.show_tooltips_var.get():
+                self.create_tooltip(label, description)
+            
+            # Slider
+            var = tk.IntVar(value=50)
+            var.trace('w', lambda *args: self.update_stats_display())
+            self.field_vars[stat] = var
+            
+            scale = ttk.Scale(stat_frame, from_=0, to=100, variable=var, orient=tk.HORIZONTAL, length=200)
+            scale.pack(side=tk.LEFT, padx=5)
+            
+            # Value entry (editable)
+            value_entry = ttk.Entry(stat_frame, textvariable=var, width=4, justify='center')
+            value_entry.pack(side=tk.LEFT, padx=2)
+            
+            # Color bar
+            color_canvas = tk.Canvas(stat_frame, width=100, height=20, highlightthickness=0)
+            color_canvas.pack(side=tk.LEFT, padx=5)
+            
+            # Store canvas reference for updates
+            var.trace('w', lambda *args, c=color_canvas, v=var: self.update_stat_color_bar(c, v.get()))
+            self.update_stat_color_bar(color_canvas, 50)
+            
+            # Quick buttons
+            ttk.Button(stat_frame, text="-10", width=4, 
+                      command=lambda v=var: v.set(max(0, v.get()-10))).pack(side=tk.LEFT, padx=1)
+            ttk.Button(stat_frame, text="+10", width=4,
+                      command=lambda v=var: v.set(min(100, v.get()+10))).pack(side=tk.LEFT, padx=1)
+        
+        # Right column - Radar chart
+        chart_frame = ttk.LabelFrame(main_frame, text="Stat Visualization", padding=10)
+        chart_frame.pack(side=tk.RIGHT, fill=tk.BOTH, padx=(10, 0))
+        
+        self.radar_canvas = tk.Canvas(chart_frame, width=300, height=300, bg='white')
+        self.radar_canvas.pack()
+        
+        # Comparison toggle
+        self.compare_var = tk.BooleanVar(value=False)
+        compare_frame = ttk.Frame(chart_frame)
+        compare_frame.pack(fill=tk.X, pady=5)
+        ttk.Checkbutton(compare_frame, text="Compare with:", variable=self.compare_var,
+                       command=self.update_radar_chart).pack(side=tk.LEFT)
+        self.compare_char_var = tk.StringVar()
+        self.compare_combo = ttk.Combobox(compare_frame, textvariable=self.compare_char_var, 
+                                          width=20, state='readonly')
+        self.compare_combo.pack(side=tk.LEFT, padx=5)
+        self.compare_combo.bind('<<ComboboxSelected>>', lambda e: self.update_radar_chart())
+
+    def create_relations_tab(self):
+        """Create Relationships tab content"""
+        main_frame = ttk.Frame(self.relations_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Friends section
+        friends_frame = ttk.LabelFrame(main_frame, text="🤝 Friends (Chemistry Bonus)", padding=10)
+        friends_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
+        
+        # Search filter for friends
+        friends_search_frame = ttk.Frame(friends_frame)
+        friends_search_frame.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(friends_search_frame, text="Filter:").pack(side=tk.LEFT)
+        self.friends_search_var = tk.StringVar()
+        self.friends_search_var.trace('w', lambda *args: self.filter_relationship_list('friends'))
+        ttk.Entry(friends_search_frame, textvariable=self.friends_search_var, width=20).pack(side=tk.LEFT, padx=5)
+        
+        friends_list_frame = ttk.Frame(friends_frame)
+        friends_list_frame.pack(fill=tk.BOTH, expand=True)
+        
+        friends_scrollbar = ttk.Scrollbar(friends_list_frame)
+        friends_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        self.friends_listbox = tk.Listbox(friends_list_frame, selectmode=tk.MULTIPLE, 
+                                          height=15, width=30, exportselection=False,
+                                          yscrollcommand=friends_scrollbar.set)
+        self.friends_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        friends_scrollbar.config(command=self.friends_listbox.yview)
+        
+        friends_btn_frame = ttk.Frame(friends_frame)
+        friends_btn_frame.pack(fill=tk.X, pady=5)
+        ttk.Button(friends_btn_frame, text="Select All", 
+                  command=lambda: self.select_all_listbox(self.friends_listbox)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(friends_btn_frame, text="Clear All", 
+                  command=lambda: self.friends_listbox.selection_clear(0, tk.END)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(friends_btn_frame, text="Add from Team",
+                  command=lambda: self.add_team_to_relationship('friends')).pack(side=tk.LEFT, padx=2)
+        
+        # Rivals section
+        rivals_frame = ttk.LabelFrame(main_frame, text="⚔️ Rivals (Chemistry Penalty)", padding=10)
+        rivals_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 0))
+        
+        # Search filter for rivals
+        rivals_search_frame = ttk.Frame(rivals_frame)
+        rivals_search_frame.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(rivals_search_frame, text="Filter:").pack(side=tk.LEFT)
+        self.rivals_search_var = tk.StringVar()
+        self.rivals_search_var.trace('w', lambda *args: self.filter_relationship_list('rivals'))
+        ttk.Entry(rivals_search_frame, textvariable=self.rivals_search_var, width=20).pack(side=tk.LEFT, padx=5)
+        
+        rivals_list_frame = ttk.Frame(rivals_frame)
+        rivals_list_frame.pack(fill=tk.BOTH, expand=True)
+        
+        rivals_scrollbar = ttk.Scrollbar(rivals_list_frame)
+        rivals_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        self.rivals_listbox = tk.Listbox(rivals_list_frame, selectmode=tk.MULTIPLE, 
+                                         height=15, width=30, exportselection=False,
+                                         yscrollcommand=rivals_scrollbar.set)
+        self.rivals_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        rivals_scrollbar.config(command=self.rivals_listbox.yview)
+        
+        rivals_btn_frame = ttk.Frame(rivals_frame)
+        rivals_btn_frame.pack(fill=tk.X, pady=5)
+        ttk.Button(rivals_btn_frame, text="Select All", 
+                  command=lambda: self.select_all_listbox(self.rivals_listbox)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(rivals_btn_frame, text="Clear All", 
+                  command=lambda: self.rivals_listbox.selection_clear(0, tk.END)).pack(side=tk.LEFT, padx=2)
+        
+        # Former teams section (bottom)
+        teams_frame = ttk.LabelFrame(self.relations_tab, text="📜 Former Teams", padding=10)
+        teams_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        self.former_teams_text = tk.Text(teams_frame, width=60, height=2)
+        self.former_teams_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(teams_frame, text="(comma-separated)", font=('Arial', 8), foreground='gray').pack(side=tk.LEFT, padx=5)
+
+    def create_assets_tab(self):
+        """Create Assets tab with large previews and path management"""
+        main_frame = ttk.Frame(self.assets_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Sprite section
+        sprite_frame = ttk.LabelFrame(main_frame, text="Character Sprite", padding=10)
+        sprite_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
+        
+        # Large sprite preview
+        self.sprite_canvas = tk.Canvas(sprite_frame, width=128, height=128, bg='#333')
+        self.sprite_canvas.pack(pady=10)
+        
+        # Sprite controls
+        controls_frame = ttk.Frame(sprite_frame)
+        controls_frame.pack(pady=5)
+        
+        ttk.Label(controls_frame, text="Direction:").pack(side=tk.LEFT)
+        direction_combo = ttk.Combobox(controls_frame, textvariable=self.sprite_direction, 
+                                       values=['down', 'left', 'right', 'up'], 
+                                       width=8, state='readonly')
+        direction_combo.pack(side=tk.LEFT, padx=5)
+        direction_combo.bind('<<ComboboxSelected>>', lambda e: self.update_sprite_preview())
+        
+        ttk.Label(controls_frame, text="Frame:").pack(side=tk.LEFT, padx=(10, 0))
+        frame_spin = ttk.Spinbox(controls_frame, from_=0, to=3, textvariable=self.sprite_frame, 
+                                 width=3, command=self.update_sprite_preview)
+        frame_spin.pack(side=tk.LEFT, padx=5)
+        
+        # Animation preview button
+        self.animating = False
+        self.anim_btn = ttk.Button(controls_frame, text="▶ Animate", command=self.toggle_animation)
+        self.anim_btn.pack(side=tk.LEFT, padx=10)
+        
+        # Sprite path
+        path_frame = ttk.Frame(sprite_frame)
+        path_frame.pack(fill=tk.X, pady=10)
+        
+        ttk.Label(path_frame, text="Path:").pack(side=tk.LEFT)
+        sprite_var = tk.StringVar()
+        sprite_var.trace('w', lambda *args: self.update_sprite_preview())
+        self.sprite_path_entry = ttk.Entry(path_frame, textvariable=sprite_var, width=40)
+        self.sprite_path_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+        ttk.Button(path_frame, text="Browse", 
+                  command=lambda: self.browse_file_for_var(sprite_var, "sprite")).pack(side=tk.LEFT)
+        self.field_vars['sprite_path'] = sprite_var
+        
+        # Quick sprite selection (thumbnails)
+        ttk.Label(sprite_frame, text="Quick Select:", font=('Arial', 10, 'bold')).pack(anchor='w', pady=(10, 5))
+        self.sprite_thumbnails_frame = ttk.Frame(sprite_frame)
+        self.sprite_thumbnails_frame.pack(fill=tk.X)
+        ttk.Button(sprite_frame, text="Load Thumbnails", command=self.load_sprite_thumbnails).pack(pady=5)
+        
+        # Portrait section
+        portrait_frame = ttk.LabelFrame(main_frame, text="Character Portrait", padding=10)
+        portrait_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(5, 0))
+        
+        # Large portrait preview
+        self.portrait_canvas = tk.Canvas(portrait_frame, width=250, height=128, bg='#333')
+        self.portrait_canvas.pack(pady=10)
+        
+        # Portrait path
+        portrait_path_frame = ttk.Frame(portrait_frame)
+        portrait_path_frame.pack(fill=tk.X, pady=10)
+        
+        ttk.Label(portrait_path_frame, text="Path:").pack(side=tk.LEFT)
+        portrait_var = tk.StringVar()
+        portrait_var.trace('w', lambda *args: self.update_portrait_preview())
+        self.portrait_path_entry = ttk.Entry(portrait_path_frame, textvariable=portrait_var, width=40)
+        self.portrait_path_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+        ttk.Button(portrait_path_frame, text="Browse", 
+                  command=lambda: self.browse_file_for_var(portrait_var, "portrait")).pack(side=tk.LEFT)
+        self.field_vars['portrait_path'] = portrait_var
+        
+        # Portrait info
+        self.portrait_info_label = ttk.Label(portrait_frame, text="No portrait loaded", foreground='gray')
+        self.portrait_info_label.pack(pady=5)
+
+    # ==========================================
+    # HELPER METHODS
+    # ==========================================
+    
+    def create_tooltip(self, widget, text):
+        """Create a tooltip for a widget"""
+        def show_tooltip(event):
+            if not self.show_tooltips_var.get():
+                return
+            tooltip = tk.Toplevel(widget)
+            tooltip.wm_overrideredirect(True)
+            tooltip.wm_geometry(f"+{event.x_root+10}+{event.y_root+10}")
+            label = ttk.Label(tooltip, text=text, background="#ffffe0", relief="solid", borderwidth=1, padding=5)
+            label.pack()
+            widget.tooltip = tooltip
+            
+        def hide_tooltip(event):
+            if hasattr(widget, 'tooltip'):
+                widget.tooltip.destroy()
+        
+        widget.bind('<Enter>', show_tooltip)
+        widget.bind('<Leave>', hide_tooltip)
+    
+    def update_stat_color_bar(self, canvas, value):
+        """Update the color bar for a stat"""
+        canvas.delete('all')
+        
+        # Gradient from red to green
+        if value >= 80:
+            color = '#00ff00'
+        elif value >= 60:
+            color = '#90EE90'
+        elif value >= 40:
+            color = '#ffff00'
+        elif value >= 20:
+            color = '#ffa500'
+        else:
+            color = '#ff0000'
+        
+        # Draw filled portion
+        fill_width = int(value)
+        canvas.create_rectangle(0, 0, fill_width, 20, fill=color, outline='')
+        canvas.create_rectangle(fill_width, 0, 100, 20, fill='#ddd', outline='')
+        canvas.create_rectangle(0, 0, 100, 20, outline='black')
+    
+    def update_stats_display(self):
+        """Update all stats-related displays"""
+        # Calculate overall rating
+        total = sum(self.field_vars[stat].get() for stat in self.stat_fields if stat in self.field_vars)
+        overall = total // len(self.stat_fields)
+        
+        if hasattr(self, 'overall_rating_label'):
+            self.overall_rating_label.config(text=str(overall))
+            
+            # Color based on rating
+            if overall >= 80:
+                color = '#4CAF50'  # Green
+            elif overall >= 60:
+                color = '#8BC34A'  # Light green
+            elif overall >= 40:
+                color = '#FFC107'  # Yellow
+            else:
+                color = '#F44336'  # Red
+            self.overall_rating_label.config(foreground=color)
+        
+        # Update radar chart
+        self.update_radar_chart()
+        
+        # Update stats overview in basic tab
+        self.update_stats_overview()
+        
+        # Mark unsaved changes
+        self.mark_unsaved()
+    
+    def update_radar_chart(self):
+        """Draw radar chart of character stats"""
+        if not hasattr(self, 'radar_canvas'):
+            return
+            
+        canvas = self.radar_canvas
+        canvas.delete('all')
+        
+        # Chart settings
+        cx, cy = 150, 150  # Center
+        max_radius = 120
+        
+        stats = list(self.stat_fields.keys())
+        n = len(stats)
+        
+        # Draw grid
+        for i in range(5):
+            radius = max_radius * (i + 1) / 5
+            points = []
+            for j in range(n):
+                angle = (j * 2 * 3.14159 / n) - 3.14159/2
+                x = cx + radius * cos(angle)
+                y = cy + radius * sin(angle)
+                points.extend([x, y])
+            canvas.create_polygon(points, outline='#ddd', fill='', width=1)
+        
+        # Draw axis lines and labels
+        for i, stat in enumerate(stats):
+            angle = (i * 2 * 3.14159 / n) - 3.14159/2
+            x = cx + max_radius * cos(angle)
+            y = cy + max_radius * sin(angle)
+            canvas.create_line(cx, cy, x, y, fill='#ddd')
+            
+            # Label
+            label_x = cx + (max_radius + 15) * cos(angle)
+            label_y = cy + (max_radius + 15) * sin(angle)
+            canvas.create_text(label_x, label_y, text=stat[:3].upper(), font=('Arial', 8))
+        
+        # Draw current character stats
+        points = []
+        for i, stat in enumerate(stats):
+            value = self.field_vars.get(stat, tk.IntVar(value=50)).get()
+            radius = max_radius * value / 100
+            angle = (i * 2 * 3.14159 / n) - 3.14159/2
+            x = cx + radius * cos(angle)
+            y = cy + radius * sin(angle)
+            points.extend([x, y])
+        
+        if points:
+            canvas.create_polygon(points, outline='#4CAF50', fill='#4CAF5040', width=2)
+        
+        # Draw comparison if enabled
+        if hasattr(self, 'compare_var') and self.compare_var.get():
+            compare_id = self.compare_char_var.get()
+            if compare_id and compare_id in self.characters:
+                comp_char = self.characters[compare_id]
+                comp_points = []
+                for i, stat in enumerate(stats):
+                    value = comp_char.get(stat, 50)
+                    radius = max_radius * value / 100
+                    angle = (i * 2 * 3.14159 / n) - 3.14159/2
+                    x = cx + radius * cos(angle)
+                    y = cy + radius * sin(angle)
+                    comp_points.extend([x, y])
+                
+                canvas.create_polygon(comp_points, outline='#2196F3', fill='#2196F340', width=2)
+    
+    def update_stats_overview(self):
+        """Update the mini stats overview in basic tab"""
+        if not hasattr(self, 'stats_overview_canvas'):
+            return
+            
+        canvas = self.stats_overview_canvas
+        canvas.delete('all')
+        
+        # Draw mini bar chart
+        stats = list(self.stat_fields.keys())
+        bar_width = 400 // len(stats) - 5
+        
+        for i, stat in enumerate(stats):
+            value = self.field_vars.get(stat, tk.IntVar(value=50)).get()
+            x = i * (bar_width + 5) + 5
+            height = value * 0.8
+            
+            # Color gradient
+            if value >= 80:
+                color = '#4CAF50'
+            elif value >= 60:
+                color = '#8BC34A'
+            elif value >= 40:
+                color = '#FFC107'
+            else:
+                color = '#F44336'
+            
+            canvas.create_rectangle(x, 100 - height, x + bar_width, 100, fill=color, outline='')
+            canvas.create_text(x + bar_width/2, 95, text=stat[:3].upper(), font=('Arial', 7), anchor='s')
+    
+    def update_header_display(self):
+        """Update the header with current character info"""
+        if not hasattr(self, 'header_name_label'):
+            return
+            
+        first = self.field_vars.get('first_name', tk.StringVar()).get()
+        last = self.field_vars.get('last_name', tk.StringVar()).get()
+        
+        name = f"{first} {last}".strip() or "No character selected"
+        self.header_name_label.config(text=name)
+    
+    def update_position_badge(self):
+        """Update the position badge display"""
+        if not hasattr(self, 'position_badge'):
+            return
+            
+        pos = self.field_vars.get('position', tk.StringVar()).get()
+        if pos in self.position_info:
+            name, color = self.position_info[pos]
+            self.position_badge.config(text=f"{pos} - {name}", background=color)
+        else:
+            self.position_badge.config(text="", background='gray')
+    
+    def apply_preset(self, preset_type):
+        """Apply stat presets based on position type"""
+        presets = {
+            'striker': {'shot_power': 85, 'dribbling': 75, 'composure': 70, 'speed': 80, 
+                       'physical': 65, 'control': 70, 'defense': 35, 'stamina': 70},
+            'midfielder': {'shot_power': 65, 'dribbling': 75, 'composure': 75, 'speed': 70, 
+                          'physical': 65, 'control': 80, 'defense': 60, 'stamina': 80},
+            'defender': {'shot_power': 45, 'dribbling': 55, 'composure': 75, 'speed': 65, 
+                        'physical': 80, 'control': 60, 'defense': 85, 'stamina': 75},
+            'goalkeeper': {'shot_power': 30, 'dribbling': 40, 'composure': 80, 'speed': 50, 
+                          'physical': 70, 'control': 50, 'defense': 85, 'stamina': 70}
+        }
+        
+        if preset_type in presets:
+            self.save_undo_state()
+            for stat, value in presets[preset_type].items():
+                if stat in self.field_vars:
+                    # Add some randomness (+/- 5)
+                    import random
+                    final_value = max(0, min(100, value + random.randint(-5, 5)))
+                    self.field_vars[stat].set(final_value)
+            self.set_status(f"Applied {preset_type} preset")
+    
+    def randomize_stats(self):
+        """Randomize all stats"""
+        import random
+        self.save_undo_state()
+        for stat in self.stat_fields:
+            if stat in self.field_vars:
+                self.field_vars[stat].set(random.randint(30, 90))
+        self.set_status("Stats randomized")
+    
+    def max_stats(self):
+        """Set all stats to 100"""
+        self.save_undo_state()
+        for stat in self.stat_fields:
+            if stat in self.field_vars:
+                self.field_vars[stat].set(100)
+        self.set_status("All stats maxed")
+    
+    def reset_stats(self):
+        """Reset all stats to 50"""
+        self.save_undo_state()
+        for stat in self.stat_fields:
+            if stat in self.field_vars:
+                self.field_vars[stat].set(50)
+        self.set_status("Stats reset to 50")
+    
+    def balance_stats(self, target):
+        """Balance stats to average around target"""
+        self.save_undo_state()
+        current_total = sum(self.field_vars[stat].get() for stat in self.stat_fields if stat in self.field_vars)
+        target_total = target * len(self.stat_fields)
+        
+        if current_total == 0:
+            return
+            
+        ratio = target_total / current_total
+        for stat in self.stat_fields:
+            if stat in self.field_vars:
+                new_value = int(self.field_vars[stat].get() * ratio)
+                self.field_vars[stat].set(max(0, min(100, new_value)))
+        self.set_status(f"Stats balanced to average {target}")
+    
+    def toggle_animation(self):
+        """Toggle sprite animation preview"""
+        self.animating = not self.animating
+        if self.animating:
+            self.anim_btn.config(text="⏹ Stop")
+            self.animate_sprite()
+        else:
+            self.anim_btn.config(text="▶ Animate")
+    
+    def animate_sprite(self):
+        """Animate the sprite preview"""
+        if not self.animating:
+            return
+            
+        current_frame = self.sprite_frame.get()
+        self.sprite_frame.set((current_frame + 1) % 4)
+        self.update_sprite_preview()
+        self.root.after(150, self.animate_sprite)
+    
+    def load_sprite_thumbnails(self):
+        """Load sprite thumbnails for quick selection"""
+        # Clear existing thumbnails
+        for widget in self.sprite_thumbnails_frame.winfo_children():
+            widget.destroy()
+        
+        sprite_dir = os.path.join(self.project_root, "Graphics", "Characters")
+        if not os.path.exists(sprite_dir):
+            return
+        
+        # Load first 10 sprites as thumbnails
+        count = 0
+        for filename in os.listdir(sprite_dir):
+            if filename.endswith('.png') and count < 10:
+                try:
+                    filepath = os.path.join(sprite_dir, filename)
+                    img = Image.open(filepath)
+                    
+                    # Get first frame (top-left)
+                    fw = img.width // 4
+                    fh = img.height // 4
+                    frame = img.crop((0, 0, fw, fh))
+                    frame = frame.resize((32, 32), Image.NEAREST)
+                    
+                    photo = ImageTk.PhotoImage(frame)
+                    
+                    btn = ttk.Button(self.sprite_thumbnails_frame, image=photo,
+                                    command=lambda f=filename: self.select_sprite_thumbnail(f))
+                    btn.image = photo  # Keep reference
+                    btn.pack(side=tk.LEFT, padx=2)
+                    
+                    count += 1
+                except:
+                    pass
+    
+    def select_sprite_thumbnail(self, filename):
+        """Select a sprite from thumbnail"""
+        path = f"Graphics/Characters/{filename[:-4]}"  # Remove .png
+        self.field_vars['sprite_path'].set(path)
+    
+    # ==========================================
+    # UNDO/REDO SYSTEM
+    # ==========================================
+    
+    def save_undo_state(self):
+        """Save current state for undo"""
+        if self.current_character:
+            state = {
+                'character': self.current_character,
+                'data': self.get_current_field_data()
+            }
+            self.undo_stack.append(state)
+            if len(self.undo_stack) > self.max_undo:
+                self.undo_stack.pop(0)
+            self.redo_stack.clear()
+    
+    def get_current_field_data(self):
+        """Get all current field values"""
+        data = {}
+        for key, var in self.field_vars.items():
+            if isinstance(var, (tk.StringVar, tk.IntVar)):
+                data[key] = var.get()
+        
+        # Get listbox selections
+        if hasattr(self, 'friends_listbox'):
+            data['friends'] = [self.friends_listbox.get(i) for i in self.friends_listbox.curselection()]
+        if hasattr(self, 'rivals_listbox'):
+            data['rivals'] = [self.rivals_listbox.get(i) for i in self.rivals_listbox.curselection()]
+        if hasattr(self, 'former_teams_text'):
+            data['former_teams'] = self.former_teams_text.get('1.0', tk.END).strip()
+        
+        return data
+    
+    def undo(self):
+        """Undo last change"""
+        if not self.undo_stack:
+            self.set_status("Nothing to undo")
+            return
+        
+        # Save current state to redo
+        current_state = {
+            'character': self.current_character,
+            'data': self.get_current_field_data()
+        }
+        self.redo_stack.append(current_state)
+        
+        # Restore previous state
+        state = self.undo_stack.pop()
+        self.apply_field_data(state['data'])
+        self.set_status("Undone")
+    
+    def redo(self):
+        """Redo last undone change"""
+        if not self.redo_stack:
+            self.set_status("Nothing to redo")
+            return
+        
+        # Save current state to undo
+        current_state = {
+            'character': self.current_character,
+            'data': self.get_current_field_data()
+        }
+        self.undo_stack.append(current_state)
+        
+        # Apply redo state
+        state = self.redo_stack.pop()
+        self.apply_field_data(state['data'])
+        self.set_status("Redone")
+    
+    def apply_field_data(self, data):
+        """Apply saved field data"""
+        for key, value in data.items():
+            if key in self.field_vars:
+                self.field_vars[key].set(value)
+            elif key == 'friends' and hasattr(self, 'friends_listbox'):
+                self.friends_listbox.selection_clear(0, tk.END)
+                for i in range(self.friends_listbox.size()):
+                    if self.friends_listbox.get(i) in value:
+                        self.friends_listbox.selection_set(i)
+            elif key == 'rivals' and hasattr(self, 'rivals_listbox'):
+                self.rivals_listbox.selection_clear(0, tk.END)
+                for i in range(self.rivals_listbox.size()):
+                    if self.rivals_listbox.get(i) in value:
+                        self.rivals_listbox.selection_set(i)
+            elif key == 'former_teams' and hasattr(self, 'former_teams_text'):
+                self.former_teams_text.delete('1.0', tk.END)
+                self.former_teams_text.insert('1.0', value)
+    
+    # ==========================================
+    # FILE OPERATIONS
+    # ==========================================
+    
+    def mark_unsaved(self):
+        """Mark that there are unsaved changes"""
+        self.unsaved_changes = True
+        if hasattr(self, 'unsaved_label'):
+            self.unsaved_label.config(text="● Unsaved changes")
+        self.root.title(f"Soccer Character Database Editor v2.0 - *{os.path.basename(self.db_file)}")
+    
+    def mark_saved(self):
+        """Mark that all changes are saved"""
+        self.unsaved_changes = False
+        if hasattr(self, 'unsaved_label'):
+            self.unsaved_label.config(text="")
+        self.root.title(f"Soccer Character Database Editor v2.0 - {os.path.basename(self.db_file)}")
+    
+    def schedule_auto_save(self):
+        """Schedule auto-save"""
+        self.root.after(self.auto_save_interval, self.auto_save)
+    
+    def auto_save(self):
+        """Auto-save if there are unsaved changes"""
+        if self.unsaved_changes:
+            backup_file = self.db_file + ".autosave"
+            try:
+                self.save_to_file(backup_file)
+                self.set_status("Auto-saved")
+            except Exception as e:
+                self.set_status(f"Auto-save failed: {e}")
+        
+        self.schedule_auto_save()
+    
+    def on_closing(self):
+        """Handle window close"""
+        if self.unsaved_changes:
+            result = messagebox.askyesnocancel("Unsaved Changes", 
+                                               "You have unsaved changes. Save before closing?")
+            if result is True:
+                self.save_database()
+            elif result is None:
+                return  # Cancel
+        
+        self.save_config()
+        self.root.destroy()
+    
+    def save_config(self):
+        """Save editor configuration"""
+        config = {
+            'db_file': self.db_file,
+            'project_root': self.project_root,
+            'recent_files': self.recent_files[:10],
+            'window_geometry': self.root.geometry(),
+            'dark_mode': self.dark_mode_var.get(),
+            'show_tooltips': self.show_tooltips_var.get()
+        }
+        try:
+            with open(self.config_file, 'w') as f:
+                json.dump(config, f, indent=2)
+        except:
+            pass
+    
+    def load_config(self):
+        """Load editor configuration"""
+        try:
+            if os.path.exists(self.config_file):
+                with open(self.config_file, 'r') as f:
+                    config = json.load(f)
+                    self.db_file = config.get('db_file', self.db_file)
+                    self.project_root = config.get('project_root', self.project_root)
+                    self.recent_files = config.get('recent_files', [])
+                    if config.get('window_geometry'):
+                        self.root.geometry(config['window_geometry'])
+        except:
+            pass
+    
+    def add_to_recent(self, filepath):
+        """Add file to recent files list"""
+        if filepath in self.recent_files:
+            self.recent_files.remove(filepath)
+        self.recent_files.insert(0, filepath)
+        self.recent_files = self.recent_files[:10]
+        self.update_recent_menu()
+    
+    def update_recent_menu(self):
+        """Update recent files menu"""
+        if hasattr(self, 'recent_menu'):
+            self.recent_menu.delete(0, tk.END)
+            for filepath in self.recent_files:
+                self.recent_menu.add_command(label=filepath, 
+                                             command=lambda f=filepath: self.open_database_file(f))
+    
+    def set_status(self, message):
+        """Set status bar message"""
+        if hasattr(self, 'status_label'):
+            self.status_label.config(text=message)
+            # Clear after 5 seconds
+            self.root.after(5000, lambda: self.status_label.config(text="Ready"))
+    
+    def update_char_count(self):
+        """Update character count in status bar"""
+        if hasattr(self, 'char_count_label'):
+            self.char_count_label.config(text=f"{len(self.characters)} characters")
+    
+    def new_database(self):
+        """Create a new empty database"""
+        if self.unsaved_changes:
+            if not messagebox.askyesno("Unsaved Changes", "Discard current changes?"):
+                return
+        
+        filepath = filedialog.asksaveasfilename(
+            title="Create New Database",
+            defaultextension=".rb",
+            filetypes=[("Ruby files", "*.rb"), ("All files", "*.*")]
+        )
+        
+        if filepath:
+            self.characters = {}
+            self.db_file = filepath
+            self.populate_character_list()
+            self.mark_unsaved()
+            self.add_to_recent(filepath)
+    
+    def open_database(self):
+        """Open a database file"""
+        filepath = filedialog.askopenfilename(
+            title="Open Database",
+            filetypes=[("Ruby files", "*.rb"), ("All files", "*.*")]
+        )
+        
+        if filepath:
+            self.open_database_file(filepath)
+    
+    def open_database_file(self, filepath):
+        """Open a specific database file"""
+        if self.unsaved_changes:
+            if not messagebox.askyesno("Unsaved Changes", "Discard current changes?"):
+                return
+        
+        self.db_file = filepath
+        self.load_database()
+        self.add_to_recent(filepath)
+        self.mark_saved()
+    
+    def save_database_as(self):
+        """Save database to a new file"""
+        filepath = filedialog.asksaveasfilename(
+            title="Save Database As",
+            defaultextension=".rb",
+            filetypes=[("Ruby files", "*.rb"), ("All files", "*.*")]
+        )
+        
+        if filepath:
+            self.db_file = filepath
+            self.save_database()
+            self.add_to_recent(filepath)
+    
+    def export_to_json(self):
+        """Export database to JSON format"""
+        filepath = filedialog.asksaveasfilename(
+            title="Export to JSON",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        
+        if filepath:
+            try:
+                with open(filepath, 'w') as f:
+                    json.dump(self.characters, f, indent=2)
+                self.set_status(f"Exported to {os.path.basename(filepath)}")
+            except Exception as e:
+                messagebox.showerror("Export Error", str(e))
+    
+    def import_from_json(self):
+        """Import characters from JSON"""
+        filepath = filedialog.askopenfilename(
+            title="Import from JSON",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        
+        if filepath:
+            try:
+                with open(filepath, 'r') as f:
+                    imported = json.load(f)
+                
+                count = 0
+                for char_id, char_data in imported.items():
+                    if char_id not in self.characters:
+                        self.characters[char_id] = char_data
+                        count += 1
+                
+                self.populate_character_list()
+                self.update_relationship_listboxes()
+                self.mark_unsaved()
+                self.set_status(f"Imported {count} new characters")
+            except Exception as e:
+                messagebox.showerror("Import Error", str(e))
+    
+    # ==========================================
+    # TOOLS
+    # ==========================================
+    
+    def show_team_overview(self):
+        """Show team overview window"""
+        overview = tk.Toplevel(self.root)
+        overview.title("Team Overview")
+        overview.geometry("800x600")
+        
+        # Group characters by team
+        teams = {}
+        for char_id, char_data in self.characters.items():
+            team = char_data.get('team_affiliation', 'Unknown')
+            if team not in teams:
+                teams[team] = []
+            teams[team].append((char_id, char_data))
+        
+        # Create notebook for each team
+        notebook = ttk.Notebook(overview)
+        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        for team_name, players in sorted(teams.items()):
+            frame = ttk.Frame(notebook)
+            notebook.add(frame, text=f"{team_name} ({len(players)})")
+            
+            # Create treeview for team roster
+            columns = ('Name', 'Position', 'Number', 'Overall')
+            tree = ttk.Treeview(frame, columns=columns, show='headings')
+            
+            for col in columns:
+                tree.heading(col, text=col)
+                tree.column(col, width=100)
+            
+            for char_id, char_data in sorted(players, key=lambda x: x[1].get('position', 'ZZ')):
+                name = f"{char_data.get('first_name', '')} {char_data.get('last_name', '')}"
+                pos = char_data.get('position', '')
+                num = char_data.get('number', '')
+                
+                # Calculate overall
+                total = sum(char_data.get(stat, 50) for stat in self.stat_fields)
+                overall = total // len(self.stat_fields)
+                
+                tree.insert('', 'end', values=(name, pos, num, overall))
+            
+            tree.pack(fill=tk.BOTH, expand=True)
+    
+    def show_stat_comparison(self):
+        """Show stat comparison between multiple characters"""
+        if len(self.char_listbox.curselection()) < 2:
+            messagebox.showinfo("Select Characters", "Please select 2 or more characters to compare")
+            return
+        
+        comparison = tk.Toplevel(self.root)
+        comparison.title("Stat Comparison")
+        comparison.geometry("900x500")
+        
+        # Get selected characters
+        selected_ids = []
+        for idx in self.char_listbox.curselection():
+            display_text = self.char_listbox.get(idx)
+            match = re.search(r'\((\w+)\)', display_text)
+            if match:
+                selected_ids.append(match.group(1))
+        
+        # Create comparison table
+        columns = ['Stat'] + selected_ids
+        tree = ttk.Treeview(comparison, columns=columns, show='headings')
+        
+        for col in columns:
+            tree.heading(col, text=col)
+            tree.column(col, width=100, anchor='center')
+        
+        for stat in self.stat_fields:
+            values = [stat.replace('_', ' ').title()]
+            for char_id in selected_ids:
+                char_data = self.characters.get(char_id, {})
+                values.append(str(char_data.get(stat, 50)))
+            tree.insert('', 'end', values=values)
+        
+        # Add overall row
+        values = ['OVERALL']
+        for char_id in selected_ids:
+            char_data = self.characters.get(char_id, {})
+            total = sum(char_data.get(stat, 50) for stat in self.stat_fields)
+            values.append(str(total // len(self.stat_fields)))
+        tree.insert('', 'end', values=values, tags=('overall',))
+        tree.tag_configure('overall', font=('Arial', 10, 'bold'))
+        
+        tree.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+    
+    def find_missing_assets(self):
+        """Find characters with missing sprite or portrait files"""
+        missing = []
+        
+        for char_id, char_data in self.characters.items():
+            sprite = char_data.get('sprite_path', '')
+            portrait = char_data.get('portrait_path', '')
+            
+            issues = []
+            
+            if sprite:
+                full_path = os.path.join(self.project_root, sprite + ".png")
+                if not os.path.exists(full_path):
+                    issues.append(f"Sprite: {sprite}")
+            else:
+                issues.append("No sprite path")
+            
+            if portrait:
+                full_path = os.path.join(self.project_root, portrait + ".png")
+                if not os.path.exists(full_path):
+                    issues.append(f"Portrait: {portrait}")
+            else:
+                issues.append("No portrait path")
+            
+            if issues:
+                missing.append((char_id, issues))
+        
+        # Show results
+        result = tk.Toplevel(self.root)
+        result.title("Missing Assets Report")
+        result.geometry("600x400")
+        
+        if missing:
+            text = tk.Text(result, wrap=tk.WORD)
+            text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            
+            for char_id, issues in missing:
+                char = self.characters[char_id]
+                name = f"{char.get('first_name', '')} {char.get('last_name', '')}"
+                text.insert('end', f"\n{name} ({char_id}):\n", 'header')
+                for issue in issues:
+                    text.insert('end', f"  • {issue}\n")
+            
+            text.tag_configure('header', font=('Arial', 10, 'bold'))
+            text.config(state='disabled')
+        else:
+            ttk.Label(result, text="✓ All assets found!", font=('Arial', 14)).pack(pady=50)
+    
+    def validate_database(self):
+        """Validate database for common issues"""
+        issues = []
+        
+        for char_id, char_data in self.characters.items():
+            char_issues = []
+            
+            # Check required fields
+            if not char_data.get('first_name'):
+                char_issues.append("Missing first name")
+            if not char_data.get('position'):
+                char_issues.append("Missing position")
+            if not char_data.get('team_affiliation'):
+                char_issues.append("Missing team")
+            
+            # Check stat ranges
+            for stat in self.stat_fields:
+                value = char_data.get(stat, 50)
+                if not isinstance(value, int) or value < 0 or value > 100:
+                    char_issues.append(f"Invalid {stat}: {value}")
+            
+            # Check for duplicate numbers on same team
+            team = char_data.get('team_affiliation', '')
+            number = char_data.get('number', 0)
+            for other_id, other_data in self.characters.items():
+                if other_id != char_id and other_data.get('team_affiliation') == team and other_data.get('number') == number:
+                    char_issues.append(f"Duplicate number {number} with {other_id}")
+            
+            if char_issues:
+                issues.append((char_id, char_issues))
+        
+        # Show results
+        result = tk.Toplevel(self.root)
+        result.title("Database Validation")
+        result.geometry("600x400")
+        
+        if issues:
+            text = tk.Text(result, wrap=tk.WORD)
+            text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            
+            text.insert('end', f"Found {len(issues)} characters with issues:\n\n")
+            
+            for char_id, char_issues in issues:
+                text.insert('end', f"{char_id}:\n", 'header')
+                for issue in char_issues:
+                    text.insert('end', f"  ⚠ {issue}\n")
+            
+            text.tag_configure('header', font=('Arial', 10, 'bold'))
+            text.config(state='disabled')
+        else:
+            ttk.Label(result, text="✓ Database is valid!", font=('Arial', 14)).pack(pady=50)
+    
+    def batch_edit_team(self):
+        """Batch edit all characters on a team"""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Batch Edit Team")
+        dialog.geometry("400x300")
+        dialog.transient(self.root)
+        
+        ttk.Label(dialog, text="Select Team:").pack(pady=10)
+        team_var = tk.StringVar()
+        ttk.Combobox(dialog, textvariable=team_var, values=self.known_teams, width=30).pack(pady=5)
+        
+        ttk.Label(dialog, text="Action:").pack(pady=10)
+        action_var = tk.StringVar(value="stats_boost")
+        
+        ttk.Radiobutton(dialog, text="Boost all stats by 5%", variable=action_var, value="stats_boost").pack()
+        ttk.Radiobutton(dialog, text="Reduce all stats by 5%", variable=action_var, value="stats_reduce").pack()
+        ttk.Radiobutton(dialog, text="Set personality to:", variable=action_var, value="personality").pack()
+        
+        personality_var = tk.StringVar()
+        ttk.Combobox(dialog, textvariable=personality_var, values=['Balanced', 'Aggressive', 'Calm', 'Team Player']).pack(pady=5)
+        
+        def apply_batch():
+            team = team_var.get()
+            action = action_var.get()
+            
+            if not team:
+                return
+            
+            count = 0
+            for char_id, char_data in self.characters.items():
+                if char_data.get('team_affiliation') == team:
+                    if action == 'stats_boost':
+                        for stat in self.stat_fields:
+                            current = char_data.get(stat, 50)
+                            char_data[stat] = min(100, int(current * 1.05))
+                    elif action == 'stats_reduce':
+                        for stat in self.stat_fields:
+                            current = char_data.get(stat, 50)
+                            char_data[stat] = max(0, int(current * 0.95))
+                    elif action == 'personality' and personality_var.get():
+                        char_data['personality'] = personality_var.get()
+                    count += 1
+            
+            self.mark_unsaved()
+            self.set_status(f"Updated {count} characters on {team}")
+            dialog.destroy()
+        
+        ttk.Button(dialog, text="Apply", command=apply_batch).pack(pady=20)
+    
+    def generate_random_team(self):
+        """Generate a random team of characters"""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Generate Random Team")
+        dialog.geometry("400x350")
+        dialog.transient(self.root)
+        
+        ttk.Label(dialog, text="Team Name:").pack(pady=5)
+        team_var = tk.StringVar(value="New Team")
+        ttk.Entry(dialog, textvariable=team_var, width=30).pack(pady=5)
+        
+        ttk.Label(dialog, text="Number of Players:").pack(pady=5)
+        count_var = tk.IntVar(value=11)
+        ttk.Spinbox(dialog, from_=1, to=25, textvariable=count_var, width=10).pack(pady=5)
+        
+        ttk.Label(dialog, text="Average Skill Level:").pack(pady=5)
+        skill_var = tk.IntVar(value=60)
+        ttk.Scale(dialog, from_=30, to=90, variable=skill_var, orient=tk.HORIZONTAL, length=200).pack(pady=5)
+        
+        def generate():
+            import random
+            
+            team_name = team_var.get()
+            count = count_var.get()
+            avg_skill = skill_var.get()
+            
+            # Position distribution for 11 players
+            positions = ['GK'] + ['DF'] * 4 + ['MF'] * 4 + ['FW'] * 2
+            
+            first_names = ['Alex', 'Jordan', 'Taylor', 'Morgan', 'Casey', 'Riley', 'Quinn', 'Avery', 'Peyton', 'Reese', 'Dakota', 'Skyler']
+            last_names = ['Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis', 'Rodriguez', 'Martinez', 'Wilson', 'Anderson']
+            
+            for i in range(count):
+                char_id = f"{team_name.lower().replace(' ', '_')}_{i+1}"
+                
+                # Random position
+                pos = positions[i % len(positions)]
+                
+                # Random stats around avg_skill
+                stats = {}
+                for stat in self.stat_fields:
+                    variance = random.randint(-15, 15)
+                    stats[stat] = max(0, min(100, avg_skill + variance))
+                
+                self.characters[char_id] = {
+                    'id': char_id,
+                    'first_name': random.choice(first_names),
+                    'last_name': random.choice(last_names),
+                    'nickname': '',
+                    'number': i + 1,
+                    'position': pos,
+                    'team_affiliation': team_name,
+                    'personality': random.choice(['Balanced', 'Aggressive', 'Calm', 'Confident']),
+                    'sprite_path': '',
+                    'portrait_path': '',
+                    'friends': [],
+                    'rivals': [],
+                    'former_teams': [],
+                    **stats
+                }
+            
+            self.populate_character_list()
+            self.update_relationship_listboxes()
+            self.update_team_dropdowns()
+            self.mark_unsaved()
+            self.set_status(f"Generated {count} players for {team_name}")
+            dialog.destroy()
+        
+        ttk.Button(dialog, text="Generate", command=generate).pack(pady=20)
+    
+    def duplicate_character(self):
+        """Duplicate the current character"""
+        if not self.current_character:
+            self.set_status("No character selected")
+            return
+        
+        # Create new ID
+        base_id = self.current_character
+        new_id = f"{base_id}_copy"
+        counter = 1
+        while new_id in self.characters:
+            new_id = f"{base_id}_copy{counter}"
+            counter += 1
+        
+        # Copy data
+        self.characters[new_id] = dict(self.characters[self.current_character])
+        self.characters[new_id]['id'] = new_id
+        
+        self.populate_character_list()
+        self.update_relationship_listboxes()
+        self.mark_unsaved()
+        self.set_status(f"Created copy: {new_id}")
+    
+    def copy_stats_from(self):
+        """Copy stats from another character"""
+        if not self.current_character:
+            return
+        
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Copy Stats From")
+        dialog.geometry("300x150")
+        dialog.transient(self.root)
+        
+        ttk.Label(dialog, text="Select character to copy stats from:").pack(pady=10)
+        
+        char_var = tk.StringVar()
+        combo = ttk.Combobox(dialog, textvariable=char_var, 
+                            values=[c for c in sorted(self.characters.keys()) if c != self.current_character],
+                            width=30)
+        combo.pack(pady=10)
+        
+        def copy():
+            source_id = char_var.get()
+            if source_id and source_id in self.characters:
+                self.save_undo_state()
+                source = self.characters[source_id]
+                for stat in self.stat_fields:
+                    if stat in self.field_vars:
+                        self.field_vars[stat].set(source.get(stat, 50))
+                self.set_status(f"Copied stats from {source_id}")
+                dialog.destroy()
+        
+        ttk.Button(dialog, text="Copy", command=copy).pack(pady=10)
+    
+    # ==========================================
+    # HELP DIALOGS
+    # ==========================================
+    
+    def show_shortcuts_help(self):
+        """Show keyboard shortcuts help"""
+        help_text = """
+KEYBOARD SHORTCUTS
+
+File:
+  Ctrl+N    New Database
+  Ctrl+O    Open Database
+  Ctrl+S    Save Database
+  
+Edit:
+  Ctrl+Z    Undo
+  Ctrl+Y    Redo
+  Ctrl+D    Duplicate Character
+  Delete    Delete Character
+  
+Navigation:
+  Ctrl+F    Focus Search
+  F5        Refresh Previews
+        """
+        
+        messagebox.showinfo("Keyboard Shortcuts", help_text)
+    
+    def show_stat_guide(self):
+        """Show stat guide"""
+        guide = tk.Toplevel(self.root)
+        guide.title("Stat Guide")
+        guide.geometry("500x400")
+        
+        text = tk.Text(guide, wrap=tk.WORD, padx=10, pady=10)
+        text.pack(fill=tk.BOTH, expand=True)
+        
+        guide_text = """
+STAT GUIDE
+
+Each character has 8 base stats ranging from 0-100:
+
+SHOT POWER (shot_power)
+Raw power behind shots. Higher values = harder shots.
+Best for: Forwards, Set-piece takers
+
+DRIBBLING (dribbling)
+Ball control while moving. Affects feints in duels.
+Best for: Wingers, Attacking Midfielders
+
+COMPOSURE (composure)
+Performance under pressure. Affects penalty kicks and 1v1s.
+Best for: Strikers, Goalkeepers
+
+SPEED (speed)
+Movement speed on the field.
+Best for: Wingers, Fullbacks
+
+PHYSICAL (physical)
+Strength and aerial ability.
+Best for: Center Backs, Target Forwards
+
+CONTROL (control)
+Technical ball handling and passing accuracy.
+Best for: Midfielders, Playmakers
+
+DEFENSE (defense)
+Tackling and interception ability.
+Best for: Defenders, Defensive Midfielders
+
+STAMINA (stamina)
+Endurance over the match duration.
+Best for: Box-to-Box Midfielders, Fullbacks
+
+OVERALL RATING
+The average of all 8 stats. A rough indicator of player quality.
+70+ = Good player
+80+ = Excellent player
+90+ = World class
+        """
+        
+        text.insert('end', guide_text)
+        text.config(state='disabled')
+    
+    def show_about(self):
+        """Show about dialog"""
+        messagebox.showinfo("About", 
+            "Soccer Character Database Editor v2.0\n\n"
+            "A tool for managing your soccer game character database.\n\n"
+            "Features:\n"
+            "• Visual stat editing with radar charts\n"
+            "• Team and relationship management\n"
+            "• Asset previews and validation\n"
+            "• Undo/Redo support\n"
+            "• Auto-save\n"
+            "• Import/Export JSON")
+    
+    def toggle_dark_mode(self):
+        """Toggle dark mode (placeholder)"""
+        if self.dark_mode_var.get():
+            self.set_status("Dark mode enabled (restart required)")
+        else:
+            self.set_status("Dark mode disabled (restart required)")
+    
+    def focus_search(self):
+        """Focus the search entry"""
+        if hasattr(self, 'search_entry'):
+            self.search_entry.focus_set()
+            self.search_entry.select_range(0, tk.END)
+    
+    def focus_first_field(self):
+        """Focus the first editable field"""
+        if hasattr(self, 'id_entry'):
+            self.id_entry.focus_set()
+    
+def refresh_all_previews(self):
+    """Refresh all preview images"""
+    self.update_sprite_preview()
+    self.update_portrait_preview()
+    self.update_radar_chart()
+    self.update_stats_overview()
+    self.set_status("Previews refreshed")
+
+# ADD THIS METHOD HERE ↓
+def filter_characters(self, *args):
+    """Filter and refresh character list (wrapper for populate_character_list)"""
+    self.populate_character_list()
+
+# ==========================================
+# CORE DATABASE OPERATIONS (from original)
+# ==========================================
+
+def select_all_listbox(self, listbox):
+    """Select all items in a listbox"""
+    listbox.selection_set(0, tk.END)
+    
+    def browse_file_for_var(self, target_var, file_type):
+        """Browse for sprite or portrait file"""
+        if file_type == "sprite":
+            initial_dir = os.path.join(self.project_root, "Graphics", "Characters")
+        else:
+            initial_dir = os.path.join(self.project_root, "Graphics", "Characters", "Portraits")
+        
+        if not os.path.exists(initial_dir):
+            initial_dir = self.project_root
+        
+        filepath = filedialog.askopenfilename(
+            title=f"Select {file_type}",
+            initialdir=initial_dir,
+            filetypes=[("PNG files", "*.png"), ("All files", "*.*")]
+        )
+        
+        if filepath:
+            try:
+                rel_path = filepath.replace(self.project_root + "\\", "").replace("\\", "/")
+                if rel_path.endswith('.png'):
+                    rel_path = rel_path[:-4]
+                target_var.set(rel_path)
+            except:
+                target_var.set(filepath)
+    
+    def update_sprite_preview(self):
+        """Update the sprite preview canvas"""
+        if 'sprite_path' not in self.field_vars:
+            return
+            
+        sprite_path = self.field_vars['sprite_path'].get()
+        
+        for canvas in [self.sprite_canvas, getattr(self, 'header_sprite_canvas', None)]:
+            if canvas is None:
+                continue
+                
+            if not sprite_path:
+                canvas.delete('all')
+                canvas.create_text(canvas.winfo_width()//2, canvas.winfo_height()//2, 
+                                  text="No sprite", fill='white')
+                continue
+            
+            full_path = os.path.join(self.project_root, sprite_path + ".png")
+            if not os.path.exists(full_path):
+                canvas.delete('all')
+                canvas.create_text(canvas.winfo_width()//2, canvas.winfo_height()//2, 
+                                  text="Not found", fill='red')
+                continue
+            
+            try:
+                img = Image.open(full_path)
+                
+                frame_width = img.width // 4
+                frame_height = img.height // 4
+                
+                direction_map = {'down': 0, 'left': 1, 'right': 2, 'up': 3}
+                row = direction_map.get(self.sprite_direction.get(), 0)
+                col = self.sprite_frame.get()
+                
+                frame = img.crop((
+                    col * frame_width,
+                    row * frame_height,
+                    (col + 1) * frame_width,
+                    (row + 1) * frame_height
+                ))
+                
+                # Scale based on canvas size
+                size = min(canvas.winfo_width(), canvas.winfo_height()) or 64
+                frame = frame.resize((size, size), Image.NEAREST)
+                
+                photo = ImageTk.PhotoImage(frame)
+                
+                canvas.delete('all')
+                canvas.create_image(canvas.winfo_width()//2, canvas.winfo_height()//2, image=photo)
+                canvas.image = photo  # Keep reference
+            except Exception as e:
+                canvas.delete('all')
+                canvas.create_text(canvas.winfo_width()//2, canvas.winfo_height()//2, 
+                                  text="Error", fill='red')
+        
+    def update_portrait_preview(self):
+        """Update the portrait preview canvas"""
+        if 'portrait_path' not in self.field_vars:
+            return
+            
+        portrait_path = self.field_vars['portrait_path'].get()
+        
+        if not portrait_path:
+            self.portrait_canvas.delete('all')
+            self.portrait_canvas.create_text(125, 64, text="No portrait", fill='white')
+            if hasattr(self, 'portrait_info_label'):
+                self.portrait_info_label.config(text="No portrait loaded")
+            return
+        
+        full_path = os.path.join(self.project_root, portrait_path + ".png")
+        if not os.path.exists(full_path):
+            self.portrait_canvas.delete('all')
+            self.portrait_canvas.create_text(125, 64, text="Not found", fill='red')
+            if hasattr(self, 'portrait_info_label'):
+                self.portrait_info_label.config(text="File not found")
+            return
+        
+        try:
+            img = Image.open(full_path)
+            
+            if hasattr(self, 'portrait_info_label'):
+                self.portrait_info_label.config(text=f"Size: {img.width}x{img.height}")
+            
+            self.portrait_preview = ImageTk.PhotoImage(img)
+            
+            self.portrait_canvas.delete('all')
+            self.portrait_canvas.create_image(125, 64, image=self.portrait_preview)
+        except Exception as e:
+            self.portrait_canvas.delete('all')
+            self.portrait_canvas.create_text(125, 64, text="Error", fill='red')
+
+    def update_relationship_listboxes(self):
+        """Populate friends/rivals listboxes"""
+        for listbox in [getattr(self, 'friends_listbox', None), getattr(self, 'rivals_listbox', None)]:
+            if listbox is None:
+                continue
+                
+            # Store current selections
+            current_selections = [listbox.get(i) for i in listbox.curselection()]
+            
+            listbox.delete(0, tk.END)
+            for char_id in sorted(self.characters.keys()):
+                listbox.insert(tk.END, char_id)
+            
+            # Restore selections
+            for i in range(listbox.size()):
+                if listbox.get(i) in current_selections:
+                    listbox.selection_set(i)
+        
+        # Update compare combo
+        if hasattr(self, 'compare_combo'):
+            self.compare_combo['values'] = sorted(self.characters.keys())
+
+    def filter_relationship_list(self, list_type):
+        """Filter relationship listbox by search term"""
+        if list_type == 'friends':
+            search_var = self.friends_search_var
+            listbox = self.friends_listbox
+        else:
+            search_var = self.rivals_search_var
+            listbox = self.rivals_listbox
+        
+        search_term = search_var.get().lower()
+        
+        # Store current selections
+        current_selections = [listbox.get(i) for i in listbox.curselection()]
+        
+        listbox.delete(0, tk.END)
+        for char_id in sorted(self.characters.keys()):
+            if search_term in char_id.lower():
+                listbox.insert(tk.END, char_id)
+        
+        # Restore selections
+        for i in range(listbox.size()):
+            if listbox.get(i) in current_selections:
+                listbox.selection_set(i)
+
+    def add_team_to_relationship(self, rel_type):
+        """Add all teammates to friends/rivals"""
+        if not self.current_character:
+            return
+        
+        current_team = self.field_vars.get('team_affiliation', tk.StringVar()).get()
+        if not current_team:
+            return
+        
+        listbox = self.friends_listbox if rel_type == 'friends' else self.rivals_listbox
+        
+        for i in range(listbox.size()):
+            char_id = listbox.get(i)
+            if char_id != self.current_character:
+                char_data = self.characters.get(char_id, {})
+                if char_data.get('team_affiliation') == current_team:
+                    listbox.selection_set(i)
+
+    def update_team_dropdowns(self):
+        """Update team dropdowns with all known teams"""
+        teams_from_chars = set()
+        for char_data in self.characters.values():
+            team = char_data.get('team_affiliation', '')
+            if team:
+                teams_from_chars.add(team)
+        
+        all_teams = sorted(set(self.known_teams) | teams_from_chars)
+        
+        if hasattr(self, 'team_combo'):
+            self.team_combo['values'] = all_teams
+        
+        if hasattr(self, 'team_filter_combo'):
+            self.team_filter_combo['values'] = ["All Teams"] + all_teams
+
+    def load_database(self):
+        """Parse the Ruby file and extract character data"""
+        if not os.path.exists(self.db_file):
+            self.set_status(f"File not found: {self.db_file}")
+            return
+        
+        try:
+            with open(self.db_file, 'r', encoding='utf-8') as f:
+                content = f.read()
+            
+            match = re.search(r'CHARACTERS = \{(.*?)\n  \}', content, re.DOTALL)
+            if not match:
+                messagebox.showerror("Parse Error", "Could not find CHARACTERS hash")
+                return
+            
+            chars_content = match.group(1)
+            
+            char_pattern = r'(\w+):\s*\{(.*?)\n    \}'
+            for match in re.finditer(char_pattern, chars_content, re.DOTALL):
+                char_id = match.group(1)
+                char_data = match.group(2)
+                
+                character = {'id': char_id}
+                
+                for line in char_data.split('\n'):
+                    line = line.strip()
+                    if not line or line.startswith('#'):
+                        continue
+                    
+                    if ':' in line:
+                        parts = line.split(':', 1)
+                        if len(parts) == 2:
+                            key = parts[0].strip()
+                            value = parts[1].strip().rstrip(',')
+                            
+                            if value.startswith('"') or value.startswith("'"):
+                                value = value[1:-1]
+                            elif value == 'nil':
+                                value = ''
+                            elif value.isdigit():
+                                value = int(value)
+                            elif value.startswith('['):
+                                items = []
+                                array_content = value[1:-1]
+                                for item in array_content.split(','):
+                                    item = item.strip()
+                                    if item.startswith(':'):
+                                        items.append(item[1:])
+                                    elif item.startswith('"') or item.startswith("'"):
+                                        items.append(item[1:-1])
+                                    elif item:
+                                        items.append(item)
+                                value = items
+                            
+                            character[key] = value
+                
+                self.characters[char_id] = character
+            
+            self.populate_character_list()
+            self.update_relationship_listboxes()
+            self.update_team_dropdowns()
+            self.update_char_count()
+            
+            if hasattr(self, 'file_label'):
+                self.file_label.config(text=os.path.basename(self.db_file))
+            
+            self.mark_saved()
+            self.set_status(f"Loaded {len(self.characters)} characters")
+            
+        except Exception as e:
+            messagebox.showerror("Load Error", str(e))
+
+    def populate_character_list(self):
+        """Populate the character listbox with filtering and sorting"""
+        self.char_listbox.delete(0, tk.END)
+        
+        search_term = self.search_var.get().lower()
+        team_filter = self.team_filter_var.get() if hasattr(self, 'team_filter_var') else "All Teams"
+        pos_filter = self.pos_filter_var.get() if hasattr(self, 'pos_filter_var') else "All"
+        sort_by = self.sort_var.get() if hasattr(self, 'sort_var') else "name"
+        
+        # Filter characters
+        filtered = []
+        for char_id, char_data in self.characters.items():
+            name = f"{char_data.get('first_name', '')} {char_data.get('last_name', '')}".strip()
+            team = char_data.get('team_affiliation', '')
+            pos = char_data.get('position', '')
+            
+            # Apply filters
+            if search_term and search_term not in name.lower() and search_term not in char_id.lower():
+                continue
+            if team_filter != "All Teams" and team != team_filter:
+                continue
+            if pos_filter != "All" and pos != pos_filter:
+                continue
+            
+            filtered.append((char_id, char_data, name))
+        
+        # Sort
+        if sort_by == "name":
+            filtered.sort(key=lambda x: x[2].lower())
+        elif sort_by == "team":
+            filtered.sort(key=lambda x: (x[1].get('team_affiliation', ''), x[2].lower()))
+        elif sort_by == "position":
+            pos_order = {'GK': 0, 'DF': 1, 'MF': 2, 'FW': 3}
+            filtered.sort(key=lambda x: (pos_order.get(x[1].get('position', ''), 99), x[2].lower()))
+        elif sort_by == "number":
+            filtered.sort(key=lambda x: (x[1].get('team_affiliation', ''), x[1].get('number', 0)))
+        
+        # Populate listbox
+        for char_id, char_data, name in filtered:
+            pos = char_data.get('position', '')
+            num = char_data.get('number', '')
+            display = f"[{pos}] {name} #{num} ({char_id})"
+            self.char_listbox.insert(tk.END, display)
+        
+        # Update count label
+        if hasattr(self, 'list_count_label'):
+            self.list_count_label.config(text=f"({len(filtered)})")
+
+    def on_character_select(self, event):
+        """Handle character selection"""
+        selection = self.char_listbox.curselection()
+        if not selection:
+            return
+        
+        display_text = self.char_listbox.get(selection[0])
+        match = re.search(r'\((\w+)\)$', display_text)
+        if match:
+            char_id = match.group(1)
+            self.current_character = char_id
+            self.load_character_data(char_id)
+
+    def load_character_data(self, char_id):
+        """Load character data into editor fields"""
+        if char_id not in self.characters:
+            return
+            
+        char = self.characters[char_id]
+        
+        # Basic fields
+        for key in ['id', 'first_name', 'last_name', 'nickname', 'number', 
+                    'position', 'team_affiliation', 'personality', 
+                    'sprite_path', 'portrait_path']:
+            if key in self.field_vars:
+                value = char.get(key, '')
+                self.field_vars[key].set(str(value) if value else '')
+        
+        # Stats
+        for stat in self.stat_fields:
+            if stat in self.field_vars:
+                value = char.get(stat, 50)
+                self.field_vars[stat].set(int(value) if value else 50)
+        
+        # Friends
+        if hasattr(self, 'friends_listbox'):
+            self.friends_listbox.selection_clear(0, tk.END)
+            char_friends = char.get('friends', [])
+            if isinstance(char_friends, str):
+                char_friends = [f.strip() for f in char_friends.split(',') if f.strip()]
+            
+            for i in range(self.friends_listbox.size()):
+                if self.friends_listbox.get(i) in char_friends:
+                    self.friends_listbox.selection_set(i)
+        
+        # Rivals
+        if hasattr(self, 'rivals_listbox'):
+            self.rivals_listbox.selection_clear(0, tk.END)
+            char_rivals = char.get('rivals', [])
+            if isinstance(char_rivals, str):
+                char_rivals = [r.strip() for r in char_rivals.split(',') if r.strip()]
+            
+            for i in range(self.rivals_listbox.size()):
+                if self.rivals_listbox.get(i) in char_rivals:
+                    self.rivals_listbox.selection_set(i)
+        
+        # Former teams
+        if hasattr(self, 'former_teams_text'):
+            self.former_teams_text.delete('1.0', tk.END)
+            former_teams = char.get('former_teams', [])
+            if isinstance(former_teams, list):
+                text = ', '.join(former_teams)
+            else:
+                text = str(former_teams)
+            self.former_teams_text.insert('1.0', text)
+        
+        # Update displays
+        self.update_sprite_preview()
+        self.update_portrait_preview()
+        self.update_header_display()
+        self.update_position_badge()
+        self.update_stats_display()
+
+    def save_character(self):
+        """Save current character data"""
+        if not self.current_character:
+            self.set_status("No character selected")
+            return
+        
+        self.save_undo_state()
+        
+        char_id = self.current_character
+        char_data = {}
+        
+        # Collect fields
+        for key in ['id', 'first_name', 'last_name', 'nickname', 'number',
+                    'position', 'team_affiliation', 'personality',
+                    'sprite_path', 'portrait_path']:
+            if key in self.field_vars:
+                value = self.field_vars[key].get()
+                if key == 'number' and value:
+                    try:
+                        value = int(value)
+                    except:
+                        value = 1
+                char_data[key] = value
+        
+        # Stats
+        for stat in self.stat_fields:
+            if stat in self.field_vars:
+                char_data[stat] = self.field_vars[stat].get()
+        
+        # Friends
+        if hasattr(self, 'friends_listbox'):
+            selected = self.friends_listbox.curselection()
+            char_data['friends'] = [self.friends_listbox.get(i) for i in selected]
+        
+        # Rivals
+        if hasattr(self, 'rivals_listbox'):
+            selected = self.rivals_listbox.curselection()
+            char_data['rivals'] = [self.rivals_listbox.get(i) for i in selected]
+        
+        # Former teams
+        if hasattr(self, 'former_teams_text'):
+            text = self.former_teams_text.get('1.0', tk.END).strip()
+            char_data['former_teams'] = [t.strip() for t in text.split(',') if t.strip()]
+        
+        self.characters[char_id] = char_data
+        
+        self.populate_character_list()
+        self.update_relationship_listboxes()
+        self.update_team_dropdowns()
+        self.mark_unsaved()
+        self.set_status(f"Saved: {char_id}")
+
+    def new_character(self):
+        """Create a new character"""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("New Character")
+        dialog.geometry("400x200")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        
+        ttk.Label(dialog, text="Character ID:", font=('Arial', 10)).pack(pady=10)
+        ttk.Label(dialog, text="(lowercase, no spaces - e.g., 'john_doe')", 
+                font=('Arial', 8), foreground='gray').pack()
+        
+        id_var = tk.StringVar()
+        id_entry = ttk.Entry(dialog, textvariable=id_var, width=30, font=('Arial', 12))
+        id_entry.pack(pady=10)
+        id_entry.focus()
+        
+        # Team selection
+        ttk.Label(dialog, text="Team:").pack()
+        team_var = tk.StringVar(value="Free Agent")
+        ttk.Combobox(dialog, textvariable=team_var, values=self.known_teams, width=25).pack(pady=5)
+        
+        def create():
+            char_id = id_var.get().strip().lower().replace(' ', '_')
+            if not char_id:
+                messagebox.showwarning("Invalid ID", "Please enter a character ID")
+                return
+            
+            if char_id in self.characters:
+                messagebox.showwarning("Duplicate", "Character ID already exists")
+                return
+            
+            self.characters[char_id] = {
+                'id': char_id,
+                'first_name': '',
+                'last_name': '',
+                'nickname': '',
+                'number': len([c for c in self.characters.values() 
+                            if c.get('team_affiliation') == team_var.get()]) + 1,
+                'position': 'MF',
+                'team_affiliation': team_var.get(),
+                'shot_power': 50,
+                'dribbling': 50,
+                'composure': 50,
+                'speed': 50,
+                'physical': 50,
+                'control': 50,
+                'defense': 50,
+                'stamina': 50,
+                'personality': 'Balanced',
+                'sprite_path': '',
+                'portrait_path': '',
+                'friends': [],
+                'rivals': [],
+                'former_teams': []
+            }
+            
+            self.populate_character_list()
+            self.update_relationship_listboxes()
+            self.mark_unsaved()
+            dialog.destroy()
+            
+            # Select new character
+            for i, item in enumerate(self.char_listbox.get(0, tk.END)):
+                if f"({char_id})" in item:
+                    self.char_listbox.selection_clear(0, tk.END)
+                    self.char_listbox.selection_set(i)
+                    self.char_listbox.see(i)
+                    self.on_character_select(None)
+                    break
+            
+            self.set_status(f"Created: {char_id}")
+        
+        btn_frame = ttk.Frame(dialog)
+        btn_frame.pack(pady=15)
+        ttk.Button(btn_frame, text="Create", command=create).pack(side=tk.LEFT, padx=10)
+        ttk.Button(btn_frame, text="Cancel", command=dialog.destroy).pack(side=tk.LEFT, padx=10)
+        
+        dialog.bind('<Return>', lambda e: create())
+
+    def delete_character(self):
+        """Delete the current character"""
+        if not self.current_character:
+            self.set_status("No character selected")
+            return
+        
+        char = self.characters[self.current_character]
+        name = f"{char.get('first_name', '')} {char.get('last_name', '')}".strip() or self.current_character
+        
+        if messagebox.askyesno("Confirm Delete", f"Delete '{name}'?\n\nThis cannot be undone."):
+            del self.characters[self.current_character]
+            self.current_character = None
+            self.populate_character_list()
+            self.update_relationship_listboxes()
+            self.mark_unsaved()
+            self.set_status("Character deleted")
+            
+            # Clear fields
+            for key, var in self.field_vars.items():
+                if isinstance(var, tk.StringVar):
+                    var.set('')
+                elif isinstance(var, tk.IntVar):
+                    var.set(50)
+
+    def save_database(self):
+        """Write all characters back to Ruby file"""
+        self.save_to_file(self.db_file)
+        self.mark_saved()
+        self.set_status("Database saved")
+
+    def save_to_file(self, filepath):
+        """Save database to a specific file"""
+        try:
+            with open(self.db_file, 'r', encoding='utf-8') as f:
+                original = f.read()
+        except:
+            original = "module SoccerDatabase\n  CHARACTERS = {\n  }\nend"
+        
+        start_match = re.search(r'CHARACTERS = \{', original)
+        
+        if not start_match:
+            messagebox.showerror("Error", "Could not find CHARACTERS = { in file")
+            return
+        
+        search_start = start_match.end()
+        end_pattern = r'\n  \}(?=\n\n|\n  \n|\nend|$)'
+        end_match = re.search(end_pattern, original[search_start:])
+        
+        if not end_match:
+            messagebox.showerror("Error", "Could not find end of CHARACTERS hash")
+            return
+        
+        end_pos = search_start + end_match.start()
+        
+        # Generate new content
+        new_chars = "  CHARACTERS = {\n"
+        
+        teams = {}
+        for char_id, char_data in self.characters.items():
+            team = char_data.get('team_affiliation', 'Unknown')
+            if team not in teams:
+                teams[team] = []
+            teams[team].append((char_id, char_data))
+        
+        for team_name, chars in sorted(teams.items()):
+            new_chars += f"    # ========================================\n"
+            new_chars += f"    # {team_name.upper()}\n"
+            new_chars += f"    # ========================================\n\n"
+            
+            for char_id, char_data in sorted(chars, key=lambda x: x[1].get('number', 0)):
+                new_chars += f"    {char_id}: {{\n"
+                new_chars += f"      id: :{char_id},\n"
+                
+                string_fields = ['first_name', 'last_name', 'nickname', 'sprite_path', 
+                            'portrait_path', 'position', 'team_affiliation', 'personality']
+                for field in string_fields:
+                    value = char_data.get(field, '')
+                    if value:
+                        new_chars += f'      {field}: "{value}",\n'
+                    else:
+                        new_chars += f'      {field}: nil,\n'
+                
+                new_chars += f"      number: {char_data.get('number', 1)},\n"
+                
+                for stat in self.stat_fields:
+                    new_chars += f"      {stat}: {char_data.get(stat, 50)},\n"
+                
+                for list_field in ['former_teams', 'friends', 'rivals']:
+                    values = char_data.get(list_field, [])
+                    if values:
+                        if list_field == 'former_teams':
+                            items = ', '.join([f'"{v}"' for v in values])
+                        else:
+                            items = ', '.join([f':{v}' if not str(v).startswith(':') else v for v in values])
+                        new_chars += f"      {list_field}: [{items}],\n"
+                    else:
+                        new_chars += f"      {list_field}: [],\n"
+                
+                new_chars += "      special_moves: []\n"
+                new_chars += "    },\n\n"
+        
+        new_chars += "  }"
+        
+        new_content = original[:start_match.start()] + new_chars + original[end_pos + 4:]
+        
+        # Backup
+        backup_file = filepath + f".backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        with open(backup_file, 'w', encoding='utf-8') as f:
+            f.write(original)
+        
+        # Write
+        with open(filepath, 'w', encoding='utf-8') as f:
+            f.write(new_content)
+# At the end of the file after save_to_file method:
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = SoccerDBEditor(root)
+    root.mainloop()
